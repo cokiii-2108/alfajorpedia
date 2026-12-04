@@ -24,3 +24,60 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+@keyframes alfajor-shake {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  20% { transform: rotate(-4deg) scale(1.03); }
+  40% { transform: rotate(4deg) scale(1.05); }
+  60% { transform: rotate(-3deg) scale(1.06); }
+  80% { transform: rotate(3deg) scale(1.04); }
+}
+
+@keyframes alfajor-reveal-pop {
+  0% {
+    opacity: 0;
+    transform: perspective(1000px) rotateY(180deg) scale(0.65);
+  }
+  65% {
+    opacity: 1;
+    transform: perspective(1000px) rotateY(-10deg) scale(1.05);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1000px) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes alfajor-shimmer {
+  0% { transform: translateX(-140%) skewX(-20deg); }
+  100% { transform: translateX(240%) skewX(-20deg); }
+}
+
+@keyframes alfajor-burst {
+  0% { transform: scale(0.4); opacity: 0.9; }
+  100% { transform: scale(1.7); opacity: 0; }
+}
+
+@keyframes alfajor-float {
+  0%, 100% { transform: translateY(0px) scale(1); opacity: 0.85; }
+  50% { transform: translateY(-10px) scale(1.2); opacity: 1; }
+}
+
+.anim-carta-misterio {
+  animation: alfajor-shake 0.65s ease-in-out infinite;
+}
+
+.anim-carta-revelada {
+  animation: alfajor-reveal-pop 0.75s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.anim-shimmer {
+  animation: alfajor-shimmer 2.1s ease-in-out infinite;
+}
+
+.anim-burst {
+  animation: alfajor-burst 0.9s ease-out forwards;
+}
+
+.anim-float {
+  animation: alfajor-float 1.8s ease-in-out infinite;
+}
