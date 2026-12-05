@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ColorAcentoApp } from '@/components/CartaAlfajor';
 import { supabase } from '@/lib/supabase';
 
@@ -195,6 +195,16 @@ export function PanelCuentaYSala({
   const [mensajeSala, setMensajeSala] = useState<string | null>(null);
   const [errorSala, setErrorSala] = useState<string | null>(null);
 
+  const configRef = useRef(config);
+  const onChangeConfigRef = useRef(onChangeConfig);
+  const onAutenticacionCompletaRef = useRef(onAutenticacionCompleta);
+
+  useEffect(() => {
+    configRef.current = config;
+    onChangeConfigRef.current = onChangeConfig;
+    onAutenticacionCompletaRef.current = onAutenticacionCompleta;
+  }, [config, onChangeConfig, onAutenticacionCompleta]);
+
   useEffect(() => {
     setPasswordGenerada(generarPasswordAleatoria(8));
   }, []);
@@ -235,6 +245,8 @@ export function PanelCuentaYSala({
       correoSesion = '';
     }
 
+    const cfgInicial = configRef.current;
+
     if (correoSesion) {
       setEmailInput(correoSesion);
       const perfilExistente = perfilesGuardados[correoSesion];
@@ -245,14 +257,14 @@ export function PanelCuentaYSala({
         setModoPerfil(perfilExistente.modo);
         setProveedorActivo(perfilExistente.proveedor || 'correo');
       } else {
-        setApodoPerfil(config.apodo || '');
-        setAcentoPerfil(config.acento);
-        setModoPerfil(config.modo);
+        setApodoPerfil(cfgInicial.apodo || '');
+        setAcentoPerfil(cfgInicial.acento);
+        setModoPerfil(cfgInicial.modo);
       }
     } else {
-      setApodoPerfil(config.apodo || '');
-      setAcentoPerfil(config.acento);
-      setModoPerfil(config.modo);
+      setApodoPerfil(cfgInicial.apodo || '');
+      setAcentoPerfil(cfgInicial.acento);
+      setModoPerfil(cfgInicial.modo);
     }
 
     if (abrirPersonalizarDirecto) {
@@ -302,6 +314,7 @@ export function PanelCuentaYSala({
       );
 
       const perfilExistente = perfiles[mail];
+      const cfgActual = configRef.current;
 
       setEmailInput(mail);
       setProveedorActivo('google');
@@ -319,14 +332,14 @@ export function PanelCuentaYSala({
         setAcentoPerfil(perfilExistente.acento);
         setModoPerfil(perfilExistente.modo);
 
-        onChangeConfig({
+        onChangeConfigRef.current({
           apodo: perfilExistente.apodo,
-          salaNombre: config.salaNombre,
+          salaNombre: cfgActual.salaNombre,
           acento: perfilExistente.acento,
           modo: perfilExistente.modo,
         });
 
-        onAutenticacionCompleta?.(perfilExistente);
+        onAutenticacionCompletaRef.current?.(perfilExistente);
         setPasoActual('salas');
       } else {
         const nombreGoogle =
@@ -336,8 +349,8 @@ export function PanelCuentaYSala({
 
         setApodoPerfil(nombreGoogle);
         setBioPerfil('');
-        setAcentoPerfil(config.acento);
-        setModoPerfil(config.modo);
+        setAcentoPerfil(cfgActual.acento);
+        setModoPerfil(cfgActual.modo);
         setPasoActual('perfil');
       }
 
@@ -347,7 +360,7 @@ export function PanelCuentaYSala({
     return () => {
       subscription.unsubscribe();
     };
-  }, [onChangeConfig, onAutenticacionCompleta, config.salaNombre, config.acento, config.modo]);
+  }, []);
 
   useEffect(() => {
     if (abrirPersonalizarDirecto) {
