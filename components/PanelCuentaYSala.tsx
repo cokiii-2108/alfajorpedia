@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { ColorAcentoApp } from '@/components/CartaAlfajor';
+import { supabase } from '@/lib/supabase';
 
 export type ModoTemaApp = 'oscuro' | 'claro';
 
@@ -167,6 +168,8 @@ export function PanelCuentaYSala({
   );
 
   const [modoAuth, setModoAuth] = useState<'login' | 'registro'>('login');
+  const [proveedorActivo, setProveedorActivo] = useState('correo');
+  const [cargandoGoogle, setCargandoGoogle] = useState(false);
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
   const [mostrarPassLogin, setMostrarPassLogin] = useState(false);
@@ -240,6 +243,7 @@ export function PanelCuentaYSala({
         setBioPerfil(perfilExistente.bio);
         setAcentoPerfil(perfilExistente.acento);
         setModoPerfil(perfilExistente.modo);
+        setProveedorActivo(perfilExistente.proveedor || 'correo');
       } else {
         setApodoPerfil(config.apodo || '');
         setAcentoPerfil(config.acento);
@@ -258,9 +262,92 @@ export function PanelCuentaYSala({
     } else {
       setPasoActual('auth');
     }
-
-    setVerificandoSesion(false);
   }, [soloLobbySalas, abrirPersonalizarDirecto]);
+
+  useEffect(() => {
+    let ultimoUsuarioProcesado = '';
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((evento, session) => {
+      if (evento === 'INITIAL_SESSION' && !session) {
+        setVerificandoSesion(false);
+        return;
+      }
+
+      if (evento === 'SIGNED_OUT') {
+        ultimoUsuarioProcesado = '';
+        return;
+      }
+
+      if (
+        (evento !== 'SIGNED_IN' && evento !== 'INITIAL_SESSION') ||
+        !session?.user
+      ) {
+        return;
+      }
+
+      const usuario = session.user;
+      const mail = usuario.email?.trim().toLowerCase();
+
+      if (!mail || ultimoUsuarioProcesado === usuario.id) {
+        return;
+      }
+
+      ultimoUsuarioProcesado = usuario.id;
+
+      const perfiles = leerJSONSeguro<Record<string, PerfilUnicoUsuario>>(
+        STORAGE_KEY_PERFILES_POR_MAIL,
+        {}
+      );
+
+      const perfilExistente = perfiles[mail];
+
+      setEmailInput(mail);
+      setProveedorActivo('google');
+      setCargandoGoogle(false);
+
+      try {
+        localStorage.setItem(STORAGE_KEY_SESION_ACTIVA, mail);
+      } catch {
+        // Ignorar errores de almacenamiento
+      }
+
+      if (perfilExistente) {
+        setApodoPerfil(perfilExistente.apodo);
+        setBioPerfil(perfilExistente.bio);
+        setAcentoPerfil(perfilExistente.acento);
+        setModoPerfil(perfilExistente.modo);
+
+        onChangeConfig({
+          apodo: perfilExistente.apodo,
+          salaNombre: config.salaNombre,
+          acento: perfilExistente.acento,
+          modo: perfilExistente.modo,
+        });
+
+        onAutenticacionCompleta?.(perfilExistente);
+        setPasoActual('salas');
+      } else {
+        const nombreGoogle =
+          usuario.user_metadata?.full_name ||
+          usuario.user_metadata?.name ||
+          '';
+
+        setApodoPerfil(nombreGoogle);
+        setBioPerfil('');
+        setAcentoPerfil(config.acento);
+        setModoPerfil(config.modo);
+        setPasoActual('perfil');
+      }
+
+      setVerificandoSesion(false);
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, [onChangeConfig, onAutenticacionCompleta, config.salaNombre, config.acento, config.modo]);
 
   useEffect(() => {
     if (abrirPersonalizarDirecto) {
@@ -274,6 +361,9 @@ export function PanelCuentaYSala({
       setBioPerfil(existente?.bio || '');
       setAcentoPerfil(existente?.acento || config.acento);
       setModoPerfil(existente?.modo || config.modo);
+      if (existente?.proveedor) {
+        setProveedorActivo(existente.proveedor);
+      }
       setErrorPerfil(null);
       setPasoActual('perfil');
     } else if (soloLobbySalas && pasoActual === 'perfil') {
@@ -297,6 +387,7 @@ export function PanelCuentaYSala({
     e.preventDefault();
     setErrorAuth(null);
     setMensajeAuth(null);
+    setProveedorActivo('correo');
 
     const mailLimpio = emailInput.trim().toLowerCase();
     if (!mailLimpio || !passwordInput) {
@@ -394,6 +485,25 @@ export function PanelCuentaYSala({
     }
   }
 
+  async function handleGoogleAuth() {
+    setErrorAuth(null);
+    setMensajeAuth(null);
+    setProveedorActivo('google');
+    setCargandoGoogle(true);
+
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: window.location.origin,
+      },
+    });
+
+    if (error) {
+      setErrorAuth(`No se pudo iniciar sesión con Google: ${error.message}`);
+      setCargandoGoogle(false);
+    }
+  }
+
   function handleGuardarPerfilUnico(e: React.FormEvent) {
     e.preventDefault();
     setErrorPerfil(null);
@@ -412,7 +522,7 @@ export function PanelCuentaYSala({
 
     const perfilFinal: PerfilUnicoUsuario = {
       identificadorEmail: mailLimpio,
-      proveedor: 'correo',
+      proveedor: proveedorActivo || previo?.proveedor || 'correo',
       apodo: apodoPerfil.trim(),
       bio: bioPerfil.trim(),
       acento: acentoPerfil,
@@ -524,15 +634,27 @@ export function PanelCuentaYSala({
     onEntrarASala?.(salaEncontrada);
   }
 
-  function handleCerrarSesionTotal() {
+  async function handleCerrarSesionTotal() {
     setPasswordInput('');
     setErrorAuth(null);
     setMensajeAuth(null);
+    setCargandoGoogle(false);
+
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      setErrorAuth(`No se pudo cerrar la sesión: ${error.message}`);
+      return;
+    }
+
     try {
       localStorage.removeItem(STORAGE_KEY_SESION_ACTIVA);
     } catch {
       // Ignorar error
     }
+
+    setProveedorActivo('correo');
+    setEmailInput('');
     setPasoActual('auth');
     onVolverACuenta?.();
   }
@@ -553,46 +675,61 @@ export function PanelCuentaYSala({
             <p className="text-xs uppercase tracking-widest text-amber-400 font-bold">
               AlfajorPedia
             </p>
-            <h1 className="text-2xl font-black text-white">Acceso con correo y contraseña</h1>
+            <h1 className="text-2xl font-black text-white">Acceso a AlfajorPedia</h1>
             <p className="text-xs text-neutral-400">
-              Creá tu cuenta una vez y usá tu correo y contraseña en futuros accesos.
+              Continuá con Google o usá tu correo y contraseña.
             </p>
           </div>
 
-          <div className="flex gap-2 text-xs font-bold">
-            <button
-              type="button"
-              onClick={() => {
-                setModoAuth('login');
-                setErrorAuth(null);
-                setMensajeAuth(null);
-              }}
-              className={`flex-1 py-2 rounded-xl border transition cursor-pointer ${
-                modoAuth === 'login'
-                  ? 'bg-amber-400 text-neutral-950 border-amber-300'
-                  : 'bg-neutral-950 text-neutral-300 border-neutral-800'
-              }`}
-            >
-              Correo y contraseña
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setModoAuth('registro');
-                setErrorAuth(null);
-                setMensajeAuth(null);
-              }}
-              className={`flex-1 py-2 rounded-xl border transition cursor-pointer ${
-                modoAuth === 'registro'
-                  ? 'bg-amber-400 text-neutral-950 border-amber-300'
-                  : 'bg-neutral-950 text-neutral-300 border-neutral-800'
-              }`}
-            >
-              Crear cuenta correo
-            </button>
+          <button
+            type="button"
+            onClick={handleGoogleAuth}
+            disabled={cargandoGoogle}
+            className="w-full rounded-xl border border-neutral-700 bg-white text-neutral-900 font-extrabold text-sm py-3 hover:bg-neutral-100 transition disabled:opacity-60 cursor-pointer"
+          >
+            {cargandoGoogle ? 'Conectando con Google...' : '🌐 Continuar con Google'}
+          </button>
+
+          <div className="flex items-center gap-3">
+            <div className="h-px flex-1 bg-neutral-700" />
+            <span className="text-xs text-neutral-400">O ingresá con tu correo</span>
+            <div className="h-px flex-1 bg-neutral-700" />
           </div>
 
           <form onSubmit={handleEmailAuth} className="space-y-3">
+            <div className="flex gap-2 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  setModoAuth('login');
+                  setErrorAuth(null);
+                  setMensajeAuth(null);
+                }}
+                className={`flex-1 py-2 rounded-xl border transition cursor-pointer ${
+                  modoAuth === 'login'
+                    ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                    : 'bg-neutral-950 text-neutral-300 border-neutral-800'
+                }`}
+              >
+                Correo y contraseña
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModoAuth('registro');
+                  setErrorAuth(null);
+                  setMensajeAuth(null);
+                }}
+                className={`flex-1 py-2 rounded-xl border transition cursor-pointer ${
+                  modoAuth === 'registro'
+                    ? 'bg-amber-400 text-neutral-950 border-amber-300'
+                    : 'bg-neutral-950 text-neutral-300 border-neutral-800'
+                }`}
+              >
+                Crear cuenta correo
+              </button>
+            </div>
+
             <div className="space-y-1">
               <label className="block text-xs font-bold uppercase tracking-wider text-neutral-300">
                 Correo electrónico
@@ -656,11 +793,19 @@ export function PanelCuentaYSala({
   if (abrirPersonalizarDirecto || (!soloLobbySalas && pasoActual === 'perfil')) {
     const esEdicionPosterior = Boolean(abrirPersonalizarDirecto);
     return (
-      <div className={esEdicionPosterior ? 'max-w-lg mx-auto py-4' : 'min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center px-4 py-10'}>
+      <div
+        className={
+          esEdicionPosterior
+            ? 'max-w-lg mx-auto py-4'
+            : 'min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center px-4 py-10'
+        }
+      >
         <form
           onSubmit={handleGuardarPerfilUnico}
           className={`w-full max-w-lg rounded-3xl border p-6 sm:p-7 space-y-5 shadow-2xl ${
-            esEdicionPosterior ? superficieCard : 'border-neutral-800 bg-neutral-900/90 text-neutral-100'
+            esEdicionPosterior
+              ? superficieCard
+              : 'border-neutral-800 bg-neutral-900/90 text-neutral-100'
           }`}
         >
           <div className="flex items-start justify-between gap-2 border-b border-neutral-800/50 pb-3">
@@ -794,7 +939,6 @@ export function PanelCuentaYSala({
     );
   }
 
-  // PANEL DE SALAS LIMPIO Y AISLADO (sin mostrar contenido interno de la sala ni contraseñas en claro)
   return (
     <div className="max-w-3xl mx-auto space-y-5">
       <div className={`rounded-3xl border p-6 sm:p-7 space-y-6 shadow-2xl ${superficieCard}`}>
@@ -808,7 +952,9 @@ export function PanelCuentaYSala({
               Ingresá a una sala para ver su catálogo desbloqueado, álbum y registros.
             </p>
           </div>
-          <span className={`rounded-xl border px-3 py-1.5 text-xs font-extrabold ${estilosAcento.btnActivo}`}>
+          <span
+            className={`rounded-xl border px-3 py-1.5 text-xs font-extrabold ${estilosAcento.btnActivo}`}
+          >
             Sala activa: {config.salaNombre}
           </span>
         </div>
