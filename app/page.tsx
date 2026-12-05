@@ -69,6 +69,10 @@ const SECCIONES_SALA: { id: SeccionSala; etiqueta: string; icono: string }[] = [
 
 export default function HomePage() {
   const [accesoListo, setAccesoListo] = useState<boolean>(false);
+  const [usuarioAuthId, setUsuarioAuthId] = useState<string | null>(null);
+  const [emailAutenticado, setEmailAutenticado] = useState('');
+  const [proveedorAutenticado, setProveedorAutenticado] = useState('');
+  const [verificandoSesionGlobal, setVerificandoSesionGlobal] = useState(true);
   const [enLobbySalas, setEnLobbySalas] = useState<boolean>(true);
   const [seccionSalaActiva, setSeccionSalaActiva] = useState<SeccionSala>('explorar');
   const [editandoPerfil, setEditandoPerfil] = useState<boolean>(false);
@@ -94,6 +98,68 @@ export default function HomePage() {
   const [sugMensaje, setSugMensaje] = useState<string | null>(null);
   const [sugError, setSugError] = useState<string | null>(null);
   const [enviandoSug, setEnviandoSugerencia] = useState(false);
+
+  useEffect(() => {
+    let activo = true;
+    let eventoAuthRecibido = false;
+
+    function aplicarSesion(session: {
+      user: {
+        id: string;
+        email?: string;
+        app_metadata?: { provider?: string };
+        identities?: Array<{ provider?: string }>;
+      };
+    } | null) {
+      if (!activo) return;
+
+      if (session) {
+        setUsuarioAuthId(session.user.id);
+        setEmailAutenticado(session.user.email ?? '');
+        setProveedorAutenticado(
+          session.user.app_metadata?.provider ??
+            session.user.identities?.[0]?.provider ??
+            ''
+        );
+      } else {
+        setUsuarioAuthId(null);
+        setEmailAutenticado('');
+        setProveedorAutenticado('');
+        setAccesoListo(false);
+        setCorreoSesion('');
+        setBioActual('');
+        setEnLobbySalas(true);
+        setEditandoPerfil(false);
+        setMenuPerfilAbierto(false);
+      }
+
+      setVerificandoSesionGlobal(false);
+    }
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      eventoAuthRecibido = true;
+      aplicarSesion(session);
+    });
+
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!activo || eventoAuthRecibido) return;
+
+      if (error) {
+        console.error('Error recuperando la sesión:', error.message);
+        aplicarSesion(null);
+        return;
+      }
+
+      aplicarSesion(data.session);
+    });
+
+    return () => {
+      activo = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -191,6 +257,44 @@ export default function HomePage() {
     }
   }
 
+  async function handleSolicitarResincronizacion(opciones?: {
+    reiniciarAcceso?: boolean;
+    limpiarUsuarioPrevio?: boolean;
+  }) {
+    const { data, error } = await supabase.auth.getSession();
+
+    if (error) {
+      throw error;
+    }
+
+    const session = data.session;
+
+    if (session) {
+      setUsuarioAuthId(session.user.id);
+      setEmailAutenticado(session.user.email ?? '');
+      setProveedorAutenticado(
+        session.user.app_metadata?.provider ??
+          session.user.identities?.[0]?.provider ??
+          ''
+      );
+    } else {
+      setUsuarioAuthId(null);
+      setEmailAutenticado('');
+      setProveedorAutenticado('');
+    }
+
+    if (opciones?.reiniciarAcceso) {
+      setAccesoListo(false);
+    }
+
+    if (opciones?.limpiarUsuarioPrevio) {
+      setCorreoSesion('');
+      setBioActual('');
+    }
+
+    setVerificandoSesionGlobal(false);
+  }
+
   function handleConfigActualizadaDesdePanel(next: ConfigPerfilSala) {
     setConfig(next);
     try {
@@ -210,11 +314,23 @@ export default function HomePage() {
     }
   }
 
-  function handleCerrarAcceso() {
+  async function handleCerrarAcceso() {
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      console.error('Error al cerrar sesión:', error.message);
+    }
+
     setAccesoListo(false);
+    setUsuarioAuthId(null);
+    setEmailAutenticado('');
+    setProveedorAutenticado('');
+    setCorreoSesion('');
+    setBioActual('');
     setEnLobbySalas(true);
     setEditandoPerfil(false);
     setMenuPerfilAbierto(false);
+
     try {
       localStorage.removeItem(STORAGE_KEY_ACTIVO_CONFIRMADO);
       localStorage.removeItem(STORAGE_KEY_SESION_ACTIVA);
@@ -381,6 +497,11 @@ export default function HomePage() {
         config={config}
         onChangeConfig={handleConfigActualizadaDesdePanel}
         onAutenticacionCompleta={handlePerfilConfirmado}
+        usuarioAuthId={usuarioAuthId}
+        emailAutenticado={emailAutenticado}
+        proveedorAutenticado={proveedorAutenticado}
+        verificandoSesionGlobal={verificandoSesionGlobal}
+        onSolicitarResincronizacion={handleSolicitarResincronizacion}
       />
     );
   }
@@ -450,7 +571,7 @@ export default function HomePage() {
 
                 <button
                   type="button"
-                  onClick={handleCerrarAcceso}
+                  onClick={() => void handleCerrarAcceso()}
                   className="w-full rounded-xl border border-neutral-800/60 px-3 py-2 text-left text-xs font-bold opacity-85 hover:opacity-100 transition cursor-pointer"
                 >
                   Cambiar cuenta
@@ -467,6 +588,11 @@ export default function HomePage() {
             onChangeConfig={handleConfigActualizadaDesdePanel}
             abrirPersonalizarDirecto
             onCerrarPersonalizar={() => setEditandoPerfil(false)}
+            usuarioAuthId={usuarioAuthId}
+            emailAutenticado={emailAutenticado}
+            proveedorAutenticado={proveedorAutenticado}
+            verificandoSesionGlobal={verificandoSesionGlobal}
+            onSolicitarResincronizacion={handleSolicitarResincronizacion}
           />
         )}
 
@@ -480,6 +606,11 @@ export default function HomePage() {
               setSeccionSalaActiva('explorar');
               setEnLobbySalas(false);
             }}
+            usuarioAuthId={usuarioAuthId}
+            emailAutenticado={emailAutenticado}
+            proveedorAutenticado={proveedorAutenticado}
+            verificandoSesionGlobal={verificandoSesionGlobal}
+            onSolicitarResincronizacion={handleSolicitarResincronizacion}
           />
         )}
 

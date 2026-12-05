@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ColorAcentoApp } from '@/components/CartaAlfajor';
 import { supabase } from '@/lib/supabase';
 
@@ -22,6 +22,7 @@ export type SalaGrupo = {
   codigo: string;
   password: string;
   creador: string;
+  creadorEmail?: string;
   miembros: string[];
 };
 
@@ -30,12 +31,6 @@ export type ConfigPerfilSala = {
   salaNombre: string;
   acento: ColorAcentoApp;
   modo: ModoTemaApp;
-};
-
-type CuentaCorreoRegistrada = {
-  email: string;
-  password: string;
-  creadaEn: string;
 };
 
 export const OPCIONES_COLOR_ACENTO: {
@@ -101,17 +96,15 @@ export function generarPasswordAleatoria(longitud = 8): string {
   return resultado;
 }
 
-const STORAGE_KEY_PERFILES_POR_MAIL = 'alfajorpedia_perfiles_unicos_v1';
+const STORAGE_KEY_PERFILES_CACHE = 'alfajorpedia_perfiles_cache_v1';
 const STORAGE_KEY_SALAS_GRUPO = 'alfajorpedia_salas_grupo_v1';
-const STORAGE_KEY_CUENTAS_CORREO = 'alfajorpedia_cuentas_correo_v1';
-const STORAGE_KEY_SESION_ACTIVA = 'alfajorpedia_correo_autenticado_v1';
 
 const SALAS_INICIALES: SalaGrupo[] = [
   {
     id: 'sala-general',
     nombre: 'Sala General',
     codigo: 'ALFA-01',
-    password: 'dulce123',
+    password: '',
     creador: 'Sistema',
     miembros: [],
   },
@@ -119,7 +112,7 @@ const SALAS_INICIALES: SalaGrupo[] = [
     id: 'grupo-alfajorero',
     nombre: 'Grupo Alfajorero',
     codigo: 'ALFA-02',
-    password: 'cacao70',
+    password: '',
     creador: 'Sistema',
     miembros: [],
   },
@@ -143,9 +136,31 @@ function guardarJSONSeguro(clave: string, valor: unknown): void {
   }
 }
 
+function normalizarAcento(valor: unknown): ColorAcentoApp {
+  if (
+    valor === 'ambar' ||
+    valor === 'azul' ||
+    valor === 'esmeralda' ||
+    valor === 'violeta' ||
+    valor === 'carmesi'
+  ) {
+    return valor;
+  }
+  return 'ambar';
+}
+
+function normalizarModo(valor: unknown): ModoTemaApp {
+  return valor === 'claro' ? 'claro' : 'oscuro';
+}
+
 export function PanelCuentaYSala({
   config,
   onChangeConfig,
+  usuarioAuthId = null,
+  emailAutenticado = '',
+  proveedorAutenticado = 'correo',
+  verificandoSesionGlobal = false,
+  onSolicitarResincronizacion,
   onAutenticacionCompleta,
   soloLobbySalas = false,
   abrirPersonalizarDirecto = false,
@@ -155,6 +170,14 @@ export function PanelCuentaYSala({
 }: {
   config: ConfigPerfilSala;
   onChangeConfig: (next: ConfigPerfilSala) => void;
+  usuarioAuthId?: string | null;
+  emailAutenticado?: string;
+  proveedorAutenticado?: string;
+  verificandoSesionGlobal?: boolean;
+  onSolicitarResincronizacion?: (opciones?: {
+    reiniciarAcceso?: boolean;
+    limpiarUsuarioPrevio?: boolean;
+  }) => Promise<void> | void;
   onAutenticacionCompleta?: (perfil: PerfilUnicoUsuario) => void;
   soloLobbySalas?: boolean;
   abrirPersonalizarDirecto?: boolean;
@@ -162,21 +185,21 @@ export function PanelCuentaYSala({
   onEntrarASala?: (sala: SalaGrupo) => void;
   onVolverACuenta?: () => void;
 }) {
-  const [verificandoSesion, setVerificandoSesion] = useState(true);
   const [pasoActual, setPasoActual] = useState<'auth' | 'perfil' | 'salas'>(
     soloLobbySalas ? 'salas' : 'auth'
   );
-
   const [modoAuth, setModoAuth] = useState<'login' | 'registro'>('login');
-  const [proveedorActivo, setProveedorActivo] = useState('correo');
+  const [proveedorActivo, setProveedorActivo] = useState(proveedorAutenticado || 'correo');
   const [cargandoGoogle, setCargandoGoogle] = useState(false);
-  const [emailInput, setEmailInput] = useState('');
+  const [enviandoAuth, setEnviandoAuth] = useState(false);
+  const [guardandoPerfil, setGuardandoPerfil] = useState(false);
+
+  const [emailInput, setEmailInput] = useState(emailAutenticado || '');
   const [passwordInput, setPasswordInput] = useState('');
   const [mostrarPassLogin, setMostrarPassLogin] = useState(false);
   const [errorAuth, setErrorAuth] = useState<string | null>(null);
   const [mensajeAuth, setMensajeAuth] = useState<string | null>(null);
 
-  const [cuentasCorreo, setCuentasCorreo] = useState<Record<string, CuentaCorreoRegistrada>>({});
   const [perfilesPorEmail, setPerfilesPorEmail] = useState<Record<string, PerfilUnicoUsuario>>({});
   const [apodoPerfil, setApodoPerfil] = useState(config.apodo || '');
   const [bioPerfil, setBioPerfil] = useState('');
@@ -188,7 +211,6 @@ export function PanelCuentaYSala({
   const [nombreNuevaSala, setNombreNuevaSala] = useState('');
   const [passwordGenerada, setPasswordGenerada] = useState('Alfajor2026');
   const [mostrarPassGenerada, setMostrarPassGenerada] = useState(true);
-
   const [salaObjetivoUnirse, setSalaObjetivoUnirse] = useState('');
   const [passwordUnirse, setPasswordUnirse] = useState('');
   const [mostrarPassUnirse, setMostrarPassUnirse] = useState(false);
@@ -198,75 +220,157 @@ export function PanelCuentaYSala({
   const configRef = useRef(config);
   const onChangeConfigRef = useRef(onChangeConfig);
   const onAutenticacionCompletaRef = useRef(onAutenticacionCompleta);
+  const onSolicitarResincronizacionRef = useRef(onSolicitarResincronizacion);
+  const ultimoUsuarioCargadoRef = useRef<string | null>(null);
+  const cargaEnCursoRef = useRef<{ userId: string; promise: Promise<boolean> } | null>(null);
 
   useEffect(() => {
     configRef.current = config;
     onChangeConfigRef.current = onChangeConfig;
     onAutenticacionCompletaRef.current = onAutenticacionCompleta;
-  }, [config, onChangeConfig, onAutenticacionCompleta]);
+    onSolicitarResincronizacionRef.current = onSolicitarResincronizacion;
+  }, [config, onChangeConfig, onAutenticacionCompleta, onSolicitarResincronizacion]);
 
   useEffect(() => {
     setPasswordGenerada(generarPasswordAleatoria(8));
   }, []);
 
-  const emailActivo = useMemo(() => {
-    if (emailInput.trim()) return emailInput.trim().toLowerCase();
-    try {
-      return (localStorage.getItem(STORAGE_KEY_SESION_ACTIVA) || '').trim().toLowerCase();
-    } catch {
-      return '';
+  useEffect(() => {
+    if (emailAutenticado) {
+      setEmailInput(emailAutenticado);
+    } else if (!usuarioAuthId) {
+      setEmailInput('');
     }
-  }, [emailInput]);
+  }, [emailAutenticado, usuarioAuthId]);
 
   useEffect(() => {
-    const cuentasGuardadas = leerJSONSeguro<Record<string, CuentaCorreoRegistrada>>(
-      STORAGE_KEY_CUENTAS_CORREO,
-      {}
-    );
+    if (proveedorAutenticado) {
+      setProveedorActivo(proveedorAutenticado);
+    } else if (!usuarioAuthId) {
+      setProveedorActivo('correo');
+    }
+  }, [proveedorAutenticado, usuarioAuthId]);
+
+  const emailActivo = useMemo(
+    () => (emailAutenticado || emailInput).trim().toLowerCase(),
+    [emailAutenticado, emailInput]
+  );
+
+  const cargarPerfilDesdeSupabase = useCallback(
+    async (
+      userId: string,
+      correoUsuario: string,
+      proveedor: string,
+      estaDesmontado?: () => boolean
+    ): Promise<boolean> => {
+      if (cargaEnCursoRef.current?.userId === userId) {
+        return cargaEnCursoRef.current.promise;
+      }
+
+      const ejecutar = async (): Promise<boolean> => {
+        const cfgActual = configRef.current;
+        const { data, error } = await supabase
+          .from('perfiles')
+          .select('id, apodo, bio, acento, modo, creado_en')
+          .eq('id', userId)
+          .maybeSingle();
+
+        if (estaDesmontado?.()) return false;
+
+        if (error) {
+          if (ultimoUsuarioCargadoRef.current === userId) {
+            ultimoUsuarioCargadoRef.current = null;
+          }
+          const mensajeError = `No se pudo consultar tu perfil en Supabase (${error.message}). Verificá tu conexión o permisos e intentá nuevamente.`;
+          setErrorAuth(mensajeError);
+          setErrorPerfil(mensajeError);
+          return false;
+        }
+
+        if (data) {
+          const perfilBD: PerfilUnicoUsuario = {
+            identificadorEmail: correoUsuario,
+            proveedor,
+            apodo: data.apodo,
+            bio: data.bio ?? '',
+            acento: normalizarAcento(data.acento),
+            modo: normalizarModo(data.modo),
+            creadoEn: data.creado_en
+              ? String(data.creado_en).slice(0, 10)
+              : new Date().toISOString().slice(0, 10),
+          };
+
+          if (correoUsuario) {
+            const cacheLocal = leerJSONSeguro<Record<string, PerfilUnicoUsuario>>(
+              STORAGE_KEY_PERFILES_CACHE,
+              {}
+            );
+            const siguientesPerfiles = {
+              ...cacheLocal,
+              [correoUsuario]: perfilBD,
+            };
+            setPerfilesPorEmail(siguientesPerfiles);
+            guardarJSONSeguro(STORAGE_KEY_PERFILES_CACHE, siguientesPerfiles);
+          }
+
+          ultimoUsuarioCargadoRef.current = userId;
+          setErrorAuth(null);
+          setErrorPerfil(null);
+          setApodoPerfil(perfilBD.apodo);
+          setBioPerfil(perfilBD.bio);
+          setAcentoPerfil(perfilBD.acento);
+          setModoPerfil(perfilBD.modo);
+
+          onChangeConfigRef.current({
+            apodo: perfilBD.apodo,
+            salaNombre: cfgActual.salaNombre,
+            acento: perfilBD.acento,
+            modo: perfilBD.modo,
+          });
+
+          onAutenticacionCompletaRef.current?.(perfilBD);
+          setPasoActual('salas');
+          return true;
+        }
+
+        // Perfil inexistente confirmado (error === null y data === null):
+        // llevar al paso de creación de perfil sin avanzar silenciosamente a salas.
+        ultimoUsuarioCargadoRef.current = userId;
+        setErrorAuth(null);
+        setErrorPerfil(null);
+        setApodoPerfil('');
+        setBioPerfil('');
+        setAcentoPerfil(cfgActual.acento);
+        setModoPerfil(cfgActual.modo);
+        setPasoActual('perfil');
+        return true;
+      };
+
+      const promesa = ejecutar().finally(() => {
+        if (cargaEnCursoRef.current?.promise === promesa) {
+          cargaEnCursoRef.current = null;
+        }
+      });
+
+      cargaEnCursoRef.current = { userId, promise: promesa };
+      return promesa;
+    },
+    []
+  );
+
+  useEffect(() => {
     const perfilesGuardados = leerJSONSeguro<Record<string, PerfilUnicoUsuario>>(
-      STORAGE_KEY_PERFILES_POR_MAIL,
+      STORAGE_KEY_PERFILES_CACHE,
       {}
     );
     const salasGuardadas = leerJSONSeguro<SalaGrupo[]>(
       STORAGE_KEY_SALAS_GRUPO,
       SALAS_INICIALES
     );
-
-    setCuentasCorreo(cuentasGuardadas);
     setPerfilesPorEmail(perfilesGuardados);
     if (Array.isArray(salasGuardadas) && salasGuardadas.length > 0) {
       setSalas(salasGuardadas);
     }
-
-    let correoSesion = '';
-    try {
-      correoSesion = (localStorage.getItem(STORAGE_KEY_SESION_ACTIVA) || '').trim().toLowerCase();
-    } catch {
-      correoSesion = '';
-    }
-
-    const cfgInicial = configRef.current;
-
-    if (correoSesion) {
-      setEmailInput(correoSesion);
-      const perfilExistente = perfilesGuardados[correoSesion];
-      if (perfilExistente) {
-        setApodoPerfil(perfilExistente.apodo);
-        setBioPerfil(perfilExistente.bio);
-        setAcentoPerfil(perfilExistente.acento);
-        setModoPerfil(perfilExistente.modo);
-        setProveedorActivo(perfilExistente.proveedor || 'correo');
-      } else {
-        setApodoPerfil(cfgInicial.apodo || '');
-        setAcentoPerfil(cfgInicial.acento);
-        setModoPerfil(cfgInicial.modo);
-      }
-    } else {
-      setApodoPerfil(cfgInicial.apodo || '');
-      setAcentoPerfil(cfgInicial.acento);
-      setModoPerfil(cfgInicial.modo);
-    }
-
     if (abrirPersonalizarDirecto) {
       setPasoActual('perfil');
     } else if (soloLobbySalas) {
@@ -277,99 +381,55 @@ export function PanelCuentaYSala({
   }, [soloLobbySalas, abrirPersonalizarDirecto]);
 
   useEffect(() => {
-    let ultimoUsuarioProcesado = '';
+    let desmontado = false;
+    const estaDesmontado = () => desmontado;
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((evento, session) => {
-      if (evento === 'INITIAL_SESSION' && !session) {
-        setVerificandoSesion(false);
-        return;
-      }
-
-      if (evento === 'SIGNED_OUT') {
-        ultimoUsuarioProcesado = '';
-        return;
-      }
-
-      if (
-        (evento !== 'SIGNED_IN' && evento !== 'INITIAL_SESSION') ||
-        !session?.user
-      ) {
-        return;
-      }
-
-      const usuario = session.user;
-      const mail = usuario.email?.trim().toLowerCase();
-
-      if (!mail || ultimoUsuarioProcesado === usuario.id) {
-        return;
-      }
-
-      ultimoUsuarioProcesado = usuario.id;
-
-      const perfiles = leerJSONSeguro<Record<string, PerfilUnicoUsuario>>(
-        STORAGE_KEY_PERFILES_POR_MAIL,
-        {}
-      );
-
-      const perfilExistente = perfiles[mail];
-      const cfgActual = configRef.current;
-
-      setEmailInput(mail);
-      setProveedorActivo('google');
+    if (!usuarioAuthId) {
+      ultimoUsuarioCargadoRef.current = null;
       setCargandoGoogle(false);
-
-      try {
-        localStorage.setItem(STORAGE_KEY_SESION_ACTIVA, mail);
-      } catch {
-        // Ignorar errores de almacenamiento
+      if (!soloLobbySalas && !abrirPersonalizarDirecto) {
+        setPasoActual('auth');
       }
+      return () => {
+        desmontado = true;
+      };
+    }
 
-      if (perfilExistente) {
-        setApodoPerfil(perfilExistente.apodo);
-        setBioPerfil(perfilExistente.bio);
-        setAcentoPerfil(perfilExistente.acento);
-        setModoPerfil(perfilExistente.modo);
+    if (verificandoSesionGlobal) {
+      return () => {
+        desmontado = true;
+      };
+    }
 
-        onChangeConfigRef.current({
-          apodo: perfilExistente.apodo,
-          salaNombre: cfgActual.salaNombre,
-          acento: perfilExistente.acento,
-          modo: perfilExistente.modo,
-        });
+    setCargandoGoogle(false);
 
-        onAutenticacionCompletaRef.current?.(perfilExistente);
-        setPasoActual('salas');
-      } else {
-        const nombreGoogle =
-          usuario.user_metadata?.full_name ||
-          usuario.user_metadata?.name ||
-          '';
-
-        setApodoPerfil(nombreGoogle);
-        setBioPerfil('');
-        setAcentoPerfil(cfgActual.acento);
-        setModoPerfil(cfgActual.modo);
-        setPasoActual('perfil');
-      }
-
-      setVerificandoSesion(false);
-    });
+    if (ultimoUsuarioCargadoRef.current !== usuarioAuthId && cargaEnCursoRef.current?.userId !== usuarioAuthId) {
+      void cargarPerfilDesdeSupabase(
+        usuarioAuthId,
+        (emailAutenticado || emailInput).trim().toLowerCase(),
+        proveedorAutenticado || proveedorActivo || 'correo',
+        estaDesmontado
+      );
+    }
 
     return () => {
-      subscription.unsubscribe();
+      desmontado = true;
     };
-  }, []);
+  }, [
+    usuarioAuthId,
+    emailAutenticado,
+    emailInput,
+    proveedorAutenticado,
+    proveedorActivo,
+    verificandoSesionGlobal,
+    soloLobbySalas,
+    abrirPersonalizarDirecto,
+    cargarPerfilDesdeSupabase,
+  ]);
 
   useEffect(() => {
     if (abrirPersonalizarDirecto) {
-      const perfilesGuardados = leerJSONSeguro<Record<string, PerfilUnicoUsuario>>(
-        STORAGE_KEY_PERFILES_POR_MAIL,
-        perfilesPorEmail
-      );
-      const mailActual = emailActivo;
-      const existente = mailActual ? perfilesGuardados[mailActual] : undefined;
+      const existente = emailActivo ? perfilesPorEmail[emailActivo] : undefined;
       setApodoPerfil(existente?.apodo || config.apodo || '');
       setBioPerfil(existente?.bio || '');
       setAcentoPerfil(existente?.acento || config.acento);
@@ -382,7 +442,16 @@ export function PanelCuentaYSala({
     } else if (soloLobbySalas && pasoActual === 'perfil') {
       setPasoActual('salas');
     }
-  }, [abrirPersonalizarDirecto, soloLobbySalas, emailActivo, config.apodo, config.acento, config.modo]);
+  }, [
+    abrirPersonalizarDirecto,
+    soloLobbySalas,
+    emailActivo,
+    perfilesPorEmail,
+    config.apodo,
+    config.acento,
+    config.modo,
+    pasoActual,
+  ]);
 
   const esClaro = (soloLobbySalas || abrirPersonalizarDirecto ? config.modo : modoPerfil) === 'claro';
   const acentoActual = soloLobbySalas || abrirPersonalizarDirecto ? config.acento : acentoPerfil;
@@ -391,12 +460,11 @@ export function PanelCuentaYSala({
   const superficieCard = esClaro
     ? 'bg-white border-neutral-200 text-neutral-900'
     : 'bg-neutral-900/90 border-neutral-800 text-neutral-100';
-
   const inputClase = esClaro
     ? 'bg-neutral-100 border-neutral-300 text-neutral-900 placeholder:text-neutral-500'
     : 'bg-neutral-950 border-neutral-800 text-white placeholder:text-neutral-500';
 
-  function handleEmailAuth(e: React.FormEvent) {
+  async function handleEmailAuth(e: React.FormEvent) {
     e.preventDefault();
     setErrorAuth(null);
     setMensajeAuth(null);
@@ -407,94 +475,66 @@ export function PanelCuentaYSala({
       setErrorAuth('Ingresá tu correo y contraseña.');
       return;
     }
+    if (modoAuth === 'registro' && passwordInput.length < 6) {
+      setErrorAuth('Creá una contraseña de al menos 6 caracteres.');
+      return;
+    }
 
-    const cuentasActuales = leerJSONSeguro<Record<string, CuentaCorreoRegistrada>>(
-      STORAGE_KEY_CUENTAS_CORREO,
-      cuentasCorreo
-    );
-    const perfilesActuales = leerJSONSeguro<Record<string, PerfilUnicoUsuario>>(
-      STORAGE_KEY_PERFILES_POR_MAIL,
-      perfilesPorEmail
-    );
+    setEnviandoAuth(true);
+    try {
+      if (modoAuth === 'registro') {
+        const { data, error } = await supabase.auth.signUp({
+          email: mailLimpio,
+          password: passwordInput,
+          options: {
+            emailRedirectTo: `${window.location.origin}/auth/callback`,
+          },
+        });
 
-    if (modoAuth === 'registro') {
-      if (passwordInput.length < 6) {
-        setErrorAuth('Creá una contraseña de al menos 6 caracteres.');
+        if (error) {
+          setErrorAuth(`No se pudo registrar la cuenta: ${error.message}`);
+          return;
+        }
+
+        setPasswordInput('');
+        if (data.user && data.session) {
+          if (onSolicitarResincronizacionRef.current) {
+            await onSolicitarResincronizacionRef.current();
+          } else {
+            await cargarPerfilDesdeSupabase(data.user.id, mailLimpio, 'correo');
+          }
+        } else {
+          setMensajeAuth(
+            'Cuenta creada. Revisá tu correo si necesitás confirmar la dirección y luego iniciá sesión.'
+          );
+          setModoAuth('login');
+        }
         return;
       }
 
-      if (cuentasActuales[mailLimpio]) {
-        setErrorAuth('Ese correo ya está registrado. Cambiá a "Correo y contraseña" para ingresar.');
-        return;
-      }
-
-      const nuevaCuenta: CuentaCorreoRegistrada = {
+      const { data, error } = await supabase.auth.signInWithPassword({
         email: mailLimpio,
         password: passwordInput,
-        creadaEn: new Date().toISOString().slice(0, 10),
-      };
+      });
 
-      const siguientesCuentas = {
-        ...cuentasActuales,
-        [mailLimpio]: nuevaCuenta,
-      };
-
-      setCuentasCorreo(siguientesCuentas);
-      guardarJSONSeguro(STORAGE_KEY_CUENTAS_CORREO, siguientesCuentas);
-      try {
-        localStorage.setItem(STORAGE_KEY_SESION_ACTIVA, mailLimpio);
-      } catch {
-        // Ignorar error
+      if (error) {
+        setErrorAuth(`No se pudo iniciar sesión: ${error.message}`);
+        return;
       }
 
-      setEmailInput(mailLimpio);
       setPasswordInput('');
-      setApodoPerfil('');
-      setBioPerfil('');
-      setMensajeAuth('Cuenta registrada y contraseña guardada. Completá tu perfil.');
-      setPasoActual('perfil');
-      return;
-    }
-
-    const cuentaRegistrada = cuentasActuales[mailLimpio];
-    if (!cuentaRegistrada) {
-      setErrorAuth(
-        'Este correo no está registrado. Primero creá tu cuenta y contraseña en "Crear cuenta correo".'
-      );
-      return;
-    }
-
-    if (cuentaRegistrada.password !== passwordInput) {
-      setErrorAuth('Contraseña incorrecta para este correo.');
-      return;
-    }
-
-    setCuentasCorreo(cuentasActuales);
-    try {
-      localStorage.setItem(STORAGE_KEY_SESION_ACTIVA, mailLimpio);
-    } catch {
-      // Ignorar error
-    }
-
-    setEmailInput(mailLimpio);
-    setPasswordInput('');
-
-    const perfilExistente = perfilesActuales[mailLimpio];
-    if (perfilExistente) {
-      setApodoPerfil(perfilExistente.apodo);
-      setBioPerfil(perfilExistente.bio);
-      setAcentoPerfil(perfilExistente.acento);
-      setModoPerfil(perfilExistente.modo);
-      onChangeConfig({
-        apodo: perfilExistente.apodo,
-        salaNombre: config.salaNombre,
-        acento: perfilExistente.acento,
-        modo: perfilExistente.modo,
-      });
-      onAutenticacionCompleta?.(perfilExistente);
-      setPasoActual('salas');
-    } else {
-      setPasoActual('perfil');
+      if (data.user) {
+        if (onSolicitarResincronizacionRef.current) {
+          await onSolicitarResincronizacionRef.current();
+        } else {
+          await cargarPerfilDesdeSupabase(data.user.id, mailLimpio, 'correo');
+        }
+      }
+    } catch (err) {
+      const detalle = err instanceof Error ? err.message : 'Error inesperado de red.';
+      setErrorAuth(`No se pudo completar la autenticación: ${detalle}`);
+    } finally {
+      setEnviandoAuth(false);
     }
   }
 
@@ -503,146 +543,158 @@ export function PanelCuentaYSala({
     setMensajeAuth(null);
     setProveedorActivo('google');
     setCargandoGoogle(true);
-
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: window.location.origin,
-      },
-    });
-
-    if (error) {
-      setErrorAuth(`No se pudo iniciar sesión con Google: ${error.message}`);
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: `${window.location.origin}/auth/callback`,
+        },
+      });
+      if (error) {
+        setErrorAuth(`No se pudo iniciar sesión con Google: ${error.message}`);
+        setCargandoGoogle(false);
+      }
+    } catch (err) {
+      const detalle = err instanceof Error ? err.message : 'Error inesperado al conectar con Google.';
+      setErrorAuth(`No se pudo iniciar sesión con Google: ${detalle}`);
       setCargandoGoogle(false);
     }
   }
 
-  function handleGuardarPerfilUnico(e: React.FormEvent) {
+  async function handleGuardarPerfilUnico(e: React.FormEvent) {
     e.preventDefault();
     setErrorPerfil(null);
-
-    if (!apodoPerfil.trim()) {
+    const apodoLimpio = apodoPerfil.trim();
+    if (!apodoLimpio) {
       setErrorPerfil('Ingresá tu nombre o apodo para guardar tu perfil.');
       return;
     }
 
-    const mailLimpio = emailActivo || 'usuario-local@alfajorpedia.app';
-    const perfilesActuales = leerJSONSeguro<Record<string, PerfilUnicoUsuario>>(
-      STORAGE_KEY_PERFILES_POR_MAIL,
-      perfilesPorEmail
-    );
-    const previo = perfilesActuales[mailLimpio];
+    setGuardandoPerfil(true);
+    try {
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      const verifiedUserId = userData.user?.id;
+      if (userError || !verifiedUserId) {
+        setErrorPerfil(
+          'No se pudo verificar tu sesión en Supabase Auth. Volvé a iniciar sesión.'
+        );
+        return;
+      }
 
-    const perfilFinal: PerfilUnicoUsuario = {
-      identificadorEmail: mailLimpio,
-      proveedor: proveedorActivo || previo?.proveedor || 'correo',
-      apodo: apodoPerfil.trim(),
-      bio: bioPerfil.trim(),
-      acento: acentoPerfil,
-      modo: modoPerfil,
-      creadoEn: previo?.creadoEn || new Date().toISOString().slice(0, 10),
-    };
+      const mailLimpio = (userData.user?.email || emailActivo || '').trim().toLowerCase();
+      const previo = mailLimpio ? perfilesPorEmail[mailLimpio] : undefined;
 
-    const siguientesPerfiles = {
-      ...perfilesActuales,
-      [mailLimpio]: perfilFinal,
-    };
+      const { data: guardado, error: dbError } = await supabase
+        .from('perfiles')
+        .upsert(
+          {
+            id: verifiedUserId,
+            apodo: apodoLimpio,
+            bio: bioPerfil.trim(),
+            acento: acentoPerfil,
+            modo: modoPerfil,
+          },
+          { onConflict: 'id' }
+        )
+        .select('id, apodo, bio, acento, modo, creado_en')
+        .single();
 
-    setPerfilesPorEmail(siguientesPerfiles);
-    guardarJSONSeguro(STORAGE_KEY_PERFILES_POR_MAIL, siguientesPerfiles);
+      if (dbError) {
+        setErrorPerfil(`No se pudo guardar el perfil en Supabase: ${dbError.message}`);
+        return;
+      }
 
-    onChangeConfig({
-      apodo: perfilFinal.apodo,
-      salaNombre: config.salaNombre,
-      acento: perfilFinal.acento,
-      modo: perfilFinal.modo,
-    });
+      const perfilFinal: PerfilUnicoUsuario = {
+        identificadorEmail: mailLimpio,
+        proveedor: proveedorActivo || proveedorAutenticado || previo?.proveedor || 'correo',
+        apodo: guardado?.apodo ?? apodoLimpio,
+        bio: guardado?.bio ?? bioPerfil.trim(),
+        acento: normalizarAcento(guardado?.acento ?? acentoPerfil),
+        modo: normalizarModo(guardado?.modo ?? modoPerfil),
+        creadoEn: guardado?.creado_en
+          ? String(guardado.creado_en).slice(0, 10)
+          : previo?.creadoEn || new Date().toISOString().slice(0, 10),
+      };
 
-    if (abrirPersonalizarDirecto && onCerrarPersonalizar) {
-      onCerrarPersonalizar();
-      return;
+      if (mailLimpio) {
+        const siguientesPerfiles = {
+          ...perfilesPorEmail,
+          [mailLimpio]: perfilFinal,
+        };
+        setPerfilesPorEmail(siguientesPerfiles);
+        guardarJSONSeguro(STORAGE_KEY_PERFILES_CACHE, siguientesPerfiles);
+      }
+
+      onChangeConfig({
+        apodo: perfilFinal.apodo,
+        salaNombre: config.salaNombre,
+        acento: perfilFinal.acento,
+        modo: perfilFinal.modo,
+      });
+
+      if (abrirPersonalizarDirecto && onCerrarPersonalizar) {
+        onCerrarPersonalizar();
+        return;
+      }
+
+      onAutenticacionCompleta?.(perfilFinal);
+      setPasoActual('salas');
+    } catch (err) {
+      const detalle = err instanceof Error ? err.message : 'Error inesperado al guardar el perfil.';
+      setErrorPerfil(`No se pudo guardar el perfil: ${detalle}`);
+    } finally {
+      setGuardandoPerfil(false);
     }
-
-    onAutenticacionCompleta?.(perfilFinal);
-    setPasoActual('salas');
   }
 
-  function handleCrearSalaConPassword(e: React.FormEvent) {
+  function handleCrearSalaTemporalLocal(e: React.FormEvent) {
     e.preventDefault();
     setErrorSala(null);
     setMensajeSala(null);
-
     if (!nombreNuevaSala.trim()) {
       setErrorSala('Poné un nombre para la sala.');
       return;
     }
-
-    const passGuardada = passwordGenerada.trim() || generarPasswordAleatoria(8);
     const codigoCorto = `ALFA-${Math.floor(10 + Math.random() * 89)}`;
-    const creadorNombre = apodoPerfil.trim() || config.apodo || emailActivo || 'Jugador';
-
+    const creadorNombre = apodoPerfil.trim() || config.apodo || 'Jugador';
     const nueva: SalaGrupo = {
       id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
       nombre: nombreNuevaSala.trim(),
       codigo: codigoCorto,
-      password: passGuardada,
+      password: '',
       creador: creadorNombre,
-      miembros: emailActivo ? [emailActivo] : [],
+      creadorEmail: emailActivo || undefined,
+      miembros: usuarioAuthId ? [usuarioAuthId] : [],
     };
-
-    const salasActuales = leerJSONSeguro<SalaGrupo[]>(STORAGE_KEY_SALAS_GRUPO, salas);
-    const actualizadas = [nueva, ...salasActuales];
+    const actualizadas = [nueva, ...salas];
     setSalas(actualizadas);
     guardarJSONSeguro(STORAGE_KEY_SALAS_GRUPO, actualizadas);
     setNombreNuevaSala('');
     setPasswordGenerada(generarPasswordAleatoria(8));
-    setSalaObjetivoUnirse(nueva.nombre);
-    setPasswordUnirse(passGuardada);
     setMensajeSala(
-      `Sala "${nueva.nombre}" creada. Contraseña generada: ${passGuardada} (cargada en el campo para unirte).`
+      `Vista previa local de sala "${nueva.nombre}" (${nueva.codigo}). La persistencia y claves en servidor se habilitan en la Etapa 2B.`
     );
     onChangeConfig({ ...config, salaNombre: nueva.nombre });
   }
 
-  function handleUnirseASala(e: React.FormEvent) {
+  function handleUnirseASalaLocal(e: React.FormEvent) {
     e.preventDefault();
     setErrorSala(null);
     setMensajeSala(null);
-
     const nombreBuscado = salaObjetivoUnirse.trim().toLowerCase();
     if (!nombreBuscado) {
-      setErrorSala('Seleccioná o escribí el nombre de la sala a la que querés unirte.');
+      setErrorSala('Seleccioná o escribí el nombre de la sala.');
       return;
     }
-
-    const salasActuales = leerJSONSeguro<SalaGrupo[]>(STORAGE_KEY_SALAS_GRUPO, salas);
-    const salaEncontrada = salasActuales.find(
+    const salaEncontrada = salas.find(
       (s) => s.nombre.trim().toLowerCase() === nombreBuscado
     );
-
     if (!salaEncontrada) {
-      setErrorSala('No se encontró esa sala en la lista de salas disponibles.');
+      setErrorSala('No se encontró esa sala.');
       return;
     }
-
-    if (passwordUnirse.trim() !== salaEncontrada.password) {
-      setErrorSala('La contraseña de la sala es incorrecta.');
-      return;
-    }
-
-    const salasActualizadas = salasActuales.map((s) => {
-      if (s.id !== salaEncontrada.id) return s;
-      const yaEsta = emailActivo && s.miembros.includes(emailActivo);
-      return {
-        ...s,
-        miembros: emailActivo && !yaEsta ? [...s.miembros, emailActivo] : s.miembros,
-      };
-    });
-
-    setSalas(salasActualizadas);
-    guardarJSONSeguro(STORAGE_KEY_SALAS_GRUPO, salasActualizadas);
     setPasswordUnirse('');
-    setMensajeSala(`Te uniste a la sala "${salaEncontrada.nombre}".`);
+    setMensajeSala(`Seleccionaste "${salaEncontrada.nombre}".`);
     onChangeConfig({ ...config, salaNombre: salaEncontrada.nombre });
     onEntrarASala?.(salaEncontrada);
   }
@@ -651,31 +703,30 @@ export function PanelCuentaYSala({
     setPasswordInput('');
     setErrorAuth(null);
     setMensajeAuth(null);
+    setErrorPerfil(null);
     setCargandoGoogle(false);
-
-    const { error } = await supabase.auth.signOut();
-
-    if (error) {
-      setErrorAuth(`No se pudo cerrar la sesión: ${error.message}`);
-      return;
-    }
-
     try {
-      localStorage.removeItem(STORAGE_KEY_SESION_ACTIVA);
-    } catch {
-      // Ignorar error
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        setErrorAuth(`No se pudo cerrar la sesión: ${error.message}`);
+        return;
+      }
+      ultimoUsuarioCargadoRef.current = null;
+      cargaEnCursoRef.current = null;
+      setProveedorActivo('correo');
+      setEmailInput('');
+      setPasoActual('auth');
+      onVolverACuenta?.();
+    } catch (err) {
+      const detalle = err instanceof Error ? err.message : 'Error inesperado al cerrar sesión.';
+      setErrorAuth(`No se pudo cerrar la sesión: ${detalle}`);
     }
-
-    setProveedorActivo('correo');
-    setEmailInput('');
-    setPasoActual('auth');
-    onVolverACuenta?.();
   }
 
-  if (verificandoSesion) {
+  if (verificandoSesionGlobal) {
     return (
       <div className="min-h-screen bg-neutral-950 text-neutral-200 flex items-center justify-center p-6">
-        <p className="text-sm font-semibold">Verificando acceso...</p>
+        <p className="text-sm font-semibold">Verificando sesión con Supabase...</p>
       </div>
     );
   }
@@ -690,7 +741,7 @@ export function PanelCuentaYSala({
             </p>
             <h1 className="text-2xl font-black text-white">Acceso a AlfajorPedia</h1>
             <p className="text-xs text-neutral-400">
-              Continuá con Google o usá tu correo y contraseña.
+              Continuá con Google o usá tu cuenta de correo en Supabase Auth.
             </p>
           </div>
 
@@ -724,7 +775,7 @@ export function PanelCuentaYSala({
                     : 'bg-neutral-950 text-neutral-300 border-neutral-800'
                 }`}
               >
-                Correo y contraseña
+                Iniciar sesión
               </button>
               <button
                 type="button"
@@ -739,7 +790,7 @@ export function PanelCuentaYSala({
                     : 'bg-neutral-950 text-neutral-300 border-neutral-800'
                 }`}
               >
-                Crear cuenta correo
+                Crear cuenta
               </button>
             </div>
 
@@ -785,6 +836,7 @@ export function PanelCuentaYSala({
                 {errorAuth}
               </p>
             )}
+
             {mensajeAuth && (
               <p className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-700 rounded-xl p-2.5">
                 {mensajeAuth}
@@ -793,9 +845,14 @@ export function PanelCuentaYSala({
 
             <button
               type="submit"
-              className="w-full rounded-xl bg-amber-400 hover:bg-amber-300 text-neutral-950 font-extrabold text-sm py-2.5 transition cursor-pointer"
+              disabled={enviandoAuth}
+              className="w-full rounded-xl bg-amber-400 hover:bg-amber-300 text-neutral-950 font-extrabold text-sm py-2.5 transition disabled:opacity-60 cursor-pointer"
             >
-              {modoAuth === 'login' ? 'Ingresar' : 'Crear contraseña y registrar cuenta'}
+              {enviandoAuth
+                ? 'Procesando...'
+                : modoAuth === 'login'
+                ? 'Ingresar'
+                : 'Registrar cuenta en Supabase'}
             </button>
           </form>
         </section>
@@ -824,10 +881,10 @@ export function PanelCuentaYSala({
           <div className="flex items-start justify-between gap-2 border-b border-neutral-800/50 pb-3">
             <div>
               <p className={`text-xs uppercase tracking-widest font-bold ${estilosAcento.textoAcento}`}>
-                {esEdicionPosterior ? 'Personalizar Perfil' : 'Perfil Único Permanente'}
+                {esEdicionPosterior ? 'Personalizar Perfil' : 'Perfil de Cuenta'}
               </p>
               <h1 className="text-2xl font-black">
-                {esEdicionPosterior ? 'Editá tu perfil y estilo' : 'Creá tu perfil'}
+                {esEdicionPosterior ? 'Editá tu perfil y estilo' : 'Completá tu perfil'}
               </h1>
               {emailActivo && (
                 <p className="text-xs opacity-75 mt-0.5">
@@ -849,7 +906,7 @@ export function PanelCuentaYSala({
                 onClick={handleCerrarSesionTotal}
                 className="text-xs opacity-75 hover:opacity-100 underline cursor-pointer"
               >
-                Cambiar cuenta
+                Cerrar sesión
               </button>
             )}
           </div>
@@ -861,6 +918,7 @@ export function PanelCuentaYSala({
             <input
               type="text"
               required
+              maxLength={40}
               value={apodoPerfil}
               onChange={(e) => setApodoPerfil(e.target.value)}
               placeholder="Ej: Coki"
@@ -874,6 +932,7 @@ export function PanelCuentaYSala({
             </label>
             <input
               type="text"
+              maxLength={160}
               value={bioPerfil}
               onChange={(e) => setBioPerfil(e.target.value)}
               placeholder="Ej: Cazador de alfajores regionales"
@@ -943,9 +1002,14 @@ export function PanelCuentaYSala({
 
           <button
             type="submit"
-            className={`w-full rounded-xl border font-extrabold text-sm py-3 transition cursor-pointer ${estilosAcento.btnActivo}`}
+            disabled={guardandoPerfil}
+            className={`w-full rounded-xl border font-extrabold text-sm py-3 transition disabled:opacity-60 cursor-pointer ${estilosAcento.btnActivo}`}
           >
-            {esEdicionPosterior ? 'Guardar cambios del perfil' : 'Guardar perfil único e ir a Salas'}
+            {guardandoPerfil
+              ? 'Guardando perfil...'
+              : esEdicionPosterior
+              ? 'Guardar cambios del perfil'
+              : 'Guardar perfil y continuar'}
           </button>
         </form>
       </div>
@@ -962,19 +1026,30 @@ export function PanelCuentaYSala({
             </p>
             <h2 className="text-2xl font-black">Crear o unirse a una sala</h2>
             <p className="text-xs opacity-75 mt-0.5">
-              Ingresá a una sala para ver su catálogo desbloqueado, álbum y registros.
+              Sesión verificada en Supabase Auth. Las operaciones de salas en servidor se habilitan en la Etapa 2B.
             </p>
           </div>
-          <span
-            className={`rounded-xl border px-3 py-1.5 text-xs font-extrabold ${estilosAcento.btnActivo}`}
-          >
-            Sala activa: {config.salaNombre}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`rounded-xl border px-3 py-1.5 text-xs font-extrabold ${estilosAcento.btnActivo}`}
+            >
+              Sala activa: {config.salaNombre}
+            </span>
+            {usuarioAuthId && (
+              <button
+                type="button"
+                onClick={handleCerrarSesionTotal}
+                className="rounded-xl border border-neutral-700 bg-black/25 hover:border-neutral-500 px-3 py-1.5 text-xs font-bold cursor-pointer"
+              >
+                Cerrar sesión
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <form
-            onSubmit={handleCrearSalaConPassword}
+            onSubmit={handleCrearSalaTemporalLocal}
             className="rounded-2xl border border-neutral-800/40 bg-black/15 p-4 space-y-3.5"
           >
             <div>
@@ -983,7 +1058,6 @@ export function PanelCuentaYSala({
                 Generá una contraseña aleatoria para compartir con tu grupo.
               </p>
             </div>
-
             <div className="space-y-1">
               <label className="block text-xs font-bold uppercase tracking-wider opacity-85">
                 Nombre de la sala
@@ -996,7 +1070,6 @@ export function PanelCuentaYSala({
                 className={`w-full rounded-xl border px-3 py-2 text-sm focus:outline-none ${inputClase}`}
               />
             </div>
-
             <div className="space-y-1">
               <label className="block text-xs font-bold uppercase tracking-wider opacity-85">
                 Contraseña aleatoria
@@ -1026,7 +1099,6 @@ export function PanelCuentaYSala({
                 </button>
               </div>
             </div>
-
             <button
               type="submit"
               className={`w-full rounded-xl border py-2.5 text-sm font-extrabold transition cursor-pointer ${estilosAcento.btnActivo}`}
@@ -1036,16 +1108,15 @@ export function PanelCuentaYSala({
           </form>
 
           <form
-            onSubmit={handleUnirseASala}
+            onSubmit={handleUnirseASalaLocal}
             className="rounded-2xl border border-neutral-800/40 bg-black/15 p-4 space-y-3.5"
           >
             <div>
               <h3 className="text-base font-extrabold">Unirse a una sala</h3>
               <p className="text-xs opacity-75">
-                Seleccioná una sala de abajo o escribí su nombre y su contraseña.
+                Seleccioná una sala de abajo o escribí su nombre y contraseña.
               </p>
             </div>
-
             <div className="space-y-1">
               <label className="block text-xs font-bold uppercase tracking-wider opacity-85">
                 Nombre de la sala
@@ -1058,7 +1129,6 @@ export function PanelCuentaYSala({
                 className={`w-full rounded-xl border px-3 py-2 text-sm focus:outline-none ${inputClase}`}
               />
             </div>
-
             <div className="space-y-1">
               <label className="block text-xs font-bold uppercase tracking-wider opacity-85">
                 Contraseña de la sala
@@ -1080,7 +1150,6 @@ export function PanelCuentaYSala({
                 </button>
               </div>
             </div>
-
             <button
               type="submit"
               className={`w-full rounded-xl border py-2.5 text-sm font-extrabold transition cursor-pointer ${estilosAcento.btnActivo}`}
@@ -1105,7 +1174,6 @@ export function PanelCuentaYSala({
           <h3 className="text-sm font-extrabold uppercase tracking-wider opacity-85">
             Salas disponibles ({salas.length})
           </h3>
-
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {salas.map((sala) => {
               const esActiva = config.salaNombre === sala.nombre;
@@ -1124,17 +1192,15 @@ export function PanelCuentaYSala({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-sm font-extrabold truncate">{sala.nombre}</p>
-                    <span className="text-[10px] font-mono opacity-75">{sala.codigo}</span>
+                    <span className="text-[10px] font-mono opacity-75 shrink-0">{sala.codigo}</span>
                   </div>
                   <p className="text-xs opacity-75">
                     Creador: <strong>{sala.creador}</strong> · Miembros:{' '}
                     <strong>{sala.miembros.length}</strong>
                   </p>
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-[11px] opacity-75">
-                      🔒 Protegida con contraseña · {esActiva ? 'Seleccionada' : 'Clic para elegir'}
-                    </span>
-                  </div>
+                  <p className="text-[11px] opacity-75 pt-0.5">
+                    🔒 {esActiva ? 'Seleccionada' : 'Clic para elegir'}
+                  </p>
                 </div>
               );
             })}
