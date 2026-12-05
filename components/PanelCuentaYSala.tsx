@@ -147,6 +147,8 @@ export function PanelCuentaYSala({
   onChangeConfig,
   onAutenticacionCompleta,
   soloLobbySalas = false,
+  abrirPersonalizarDirecto = false,
+  onCerrarPersonalizar,
   onEntrarASala,
   onVolverACuenta,
 }: {
@@ -154,6 +156,8 @@ export function PanelCuentaYSala({
   onChangeConfig: (next: ConfigPerfilSala) => void;
   onAutenticacionCompleta?: (perfil: PerfilUnicoUsuario) => void;
   soloLobbySalas?: boolean;
+  abrirPersonalizarDirecto?: boolean;
+  onCerrarPersonalizar?: () => void;
   onEntrarASala?: (sala: SalaGrupo) => void;
   onVolverACuenta?: () => void;
 }) {
@@ -171,7 +175,7 @@ export function PanelCuentaYSala({
 
   const [cuentasCorreo, setCuentasCorreo] = useState<Record<string, CuentaCorreoRegistrada>>({});
   const [perfilesPorEmail, setPerfilesPorEmail] = useState<Record<string, PerfilUnicoUsuario>>({});
-  const [apodoPerfil, setApodoPerfil] = useState('');
+  const [apodoPerfil, setApodoPerfil] = useState(config.apodo || '');
   const [bioPerfil, setBioPerfil] = useState('');
   const [acentoPerfil, setAcentoPerfil] = useState<ColorAcentoApp>(config.acento);
   const [modoPerfil, setModoPerfil] = useState<ModoTemaApp>(config.modo);
@@ -193,7 +197,12 @@ export function PanelCuentaYSala({
   }, []);
 
   const emailActivo = useMemo(() => {
-    return emailInput.trim().toLowerCase();
+    if (emailInput.trim()) return emailInput.trim().toLowerCase();
+    try {
+      return (localStorage.getItem(STORAGE_KEY_SESION_ACTIVA) || '').trim().toLowerCase();
+    } catch {
+      return '';
+    }
   }, [emailInput]);
 
   useEffect(() => {
@@ -216,18 +225,64 @@ export function PanelCuentaYSala({
       setSalas(salasGuardadas);
     }
 
-    if (soloLobbySalas) {
+    let correoSesion = '';
+    try {
+      correoSesion = (localStorage.getItem(STORAGE_KEY_SESION_ACTIVA) || '').trim().toLowerCase();
+    } catch {
+      correoSesion = '';
+    }
+
+    if (correoSesion) {
+      setEmailInput(correoSesion);
+      const perfilExistente = perfilesGuardados[correoSesion];
+      if (perfilExistente) {
+        setApodoPerfil(perfilExistente.apodo);
+        setBioPerfil(perfilExistente.bio);
+        setAcentoPerfil(perfilExistente.acento);
+        setModoPerfil(perfilExistente.modo);
+      } else {
+        setApodoPerfil(config.apodo || '');
+        setAcentoPerfil(config.acento);
+        setModoPerfil(config.modo);
+      }
+    } else {
+      setApodoPerfil(config.apodo || '');
+      setAcentoPerfil(config.acento);
+      setModoPerfil(config.modo);
+    }
+
+    if (abrirPersonalizarDirecto) {
+      setPasoActual('perfil');
+    } else if (soloLobbySalas) {
       setPasoActual('salas');
     } else {
-      // Siempre inicia en acceso con correo y contraseña al abrir o recargar
       setPasoActual('auth');
     }
 
     setVerificandoSesion(false);
-  }, [soloLobbySalas]);
+  }, [soloLobbySalas, abrirPersonalizarDirecto]);
 
-  const esClaro = (soloLobbySalas ? config.modo : modoPerfil) === 'claro';
-  const acentoActual = soloLobbySalas ? config.acento : acentoPerfil;
+  useEffect(() => {
+    if (abrirPersonalizarDirecto) {
+      const perfilesGuardados = leerJSONSeguro<Record<string, PerfilUnicoUsuario>>(
+        STORAGE_KEY_PERFILES_POR_MAIL,
+        perfilesPorEmail
+      );
+      const mailActual = emailActivo;
+      const existente = mailActual ? perfilesGuardados[mailActual] : undefined;
+      setApodoPerfil(existente?.apodo || config.apodo || '');
+      setBioPerfil(existente?.bio || '');
+      setAcentoPerfil(existente?.acento || config.acento);
+      setModoPerfil(existente?.modo || config.modo);
+      setErrorPerfil(null);
+      setPasoActual('perfil');
+    } else if (soloLobbySalas && pasoActual === 'perfil') {
+      setPasoActual('salas');
+    }
+  }, [abrirPersonalizarDirecto, soloLobbySalas, emailActivo, config.apodo, config.acento, config.modo]);
+
+  const esClaro = (soloLobbySalas || abrirPersonalizarDirecto ? config.modo : modoPerfil) === 'claro';
+  const acentoActual = soloLobbySalas || abrirPersonalizarDirecto ? config.acento : acentoPerfil;
   const estilosAcento = obtenerEstilosAcento(acentoActual);
 
   const superficieCard = esClaro
@@ -343,23 +398,12 @@ export function PanelCuentaYSala({
     e.preventDefault();
     setErrorPerfil(null);
 
-    const mailLimpio = emailInput.trim().toLowerCase();
-    const cuentasActuales = leerJSONSeguro<Record<string, CuentaCorreoRegistrada>>(
-      STORAGE_KEY_CUENTAS_CORREO,
-      cuentasCorreo
-    );
-
-    if (!mailLimpio || !cuentasActuales[mailLimpio]) {
-      setErrorPerfil('Primero creá o iniciá sesión con tu correo y contraseña.');
-      setPasoActual('auth');
-      return;
-    }
-
     if (!apodoPerfil.trim()) {
-      setErrorPerfil('Ingresá tu nombre o apodo para crear tu perfil.');
+      setErrorPerfil('Ingresá tu nombre o apodo para guardar tu perfil.');
       return;
     }
 
+    const mailLimpio = emailActivo || 'usuario-local@alfajorpedia.app';
     const perfilesActuales = leerJSONSeguro<Record<string, PerfilUnicoUsuario>>(
       STORAGE_KEY_PERFILES_POR_MAIL,
       perfilesPorEmail
@@ -383,11 +427,6 @@ export function PanelCuentaYSala({
 
     setPerfilesPorEmail(siguientesPerfiles);
     guardarJSONSeguro(STORAGE_KEY_PERFILES_POR_MAIL, siguientesPerfiles);
-    try {
-      localStorage.setItem(STORAGE_KEY_SESION_ACTIVA, mailLimpio);
-    } catch {
-      // Ignorar error
-    }
 
     onChangeConfig({
       apodo: perfilFinal.apodo,
@@ -395,6 +434,11 @@ export function PanelCuentaYSala({
       acento: perfilFinal.acento,
       modo: perfilFinal.modo,
     });
+
+    if (abrirPersonalizarDirecto && onCerrarPersonalizar) {
+      onCerrarPersonalizar();
+      return;
+    }
 
     onAutenticacionCompleta?.(perfilFinal);
     setPasoActual('salas');
@@ -432,7 +476,7 @@ export function PanelCuentaYSala({
     setSalaObjetivoUnirse(nueva.nombre);
     setPasswordUnirse(passGuardada);
     setMensajeSala(
-      `Sala "${nueva.nombre}" creada. Su contraseña es: ${passGuardada} (ya cargada abajo para unirte).`
+      `Sala "${nueva.nombre}" creada. Contraseña generada: ${passGuardada} (cargada en el campo para unirte).`
     );
     onChangeConfig({ ...config, salaNombre: nueva.nombre });
   }
@@ -459,9 +503,7 @@ export function PanelCuentaYSala({
     }
 
     if (passwordUnirse.trim() !== salaEncontrada.password) {
-      setErrorSala(
-        `La contraseña de la sala es incorrecta. Clave de "${salaEncontrada.nombre}": ${salaEncontrada.password}`
-      );
+      setErrorSala('La contraseña de la sala es incorrecta.');
       return;
     }
 
@@ -503,7 +545,7 @@ export function PanelCuentaYSala({
     );
   }
 
-  if (!soloLobbySalas && pasoActual === 'auth') {
+  if (!soloLobbySalas && !abrirPersonalizarDirecto && pasoActual === 'auth') {
     return (
       <main className="min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center px-4 py-10">
         <section className="w-full max-w-md rounded-3xl border border-neutral-800 bg-neutral-900/90 p-6 sm:p-7 space-y-5 shadow-2xl">
@@ -611,34 +653,51 @@ export function PanelCuentaYSala({
     );
   }
 
-  if (!soloLobbySalas && pasoActual === 'perfil') {
+  if (abrirPersonalizarDirecto || (!soloLobbySalas && pasoActual === 'perfil')) {
+    const esEdicionPosterior = Boolean(abrirPersonalizarDirecto);
     return (
-      <main className="min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center px-4 py-10">
+      <div className={esEdicionPosterior ? 'max-w-lg mx-auto py-4' : 'min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center px-4 py-10'}>
         <form
           onSubmit={handleGuardarPerfilUnico}
-          className="w-full max-w-lg rounded-3xl border border-neutral-800 bg-neutral-900/90 p-6 sm:p-7 space-y-5 shadow-2xl"
+          className={`w-full max-w-lg rounded-3xl border p-6 sm:p-7 space-y-5 shadow-2xl ${
+            esEdicionPosterior ? superficieCard : 'border-neutral-800 bg-neutral-900/90 text-neutral-100'
+          }`}
         >
-          <div className="flex items-start justify-between gap-2 border-b border-neutral-800 pb-3">
+          <div className="flex items-start justify-between gap-2 border-b border-neutral-800/50 pb-3">
             <div>
-              <p className="text-xs uppercase tracking-widest text-amber-400 font-bold">
-                Perfil Único Permanente
+              <p className={`text-xs uppercase tracking-widest font-bold ${estilosAcento.textoAcento}`}>
+                {esEdicionPosterior ? 'Personalizar Perfil' : 'Perfil Único Permanente'}
               </p>
-              <h1 className="text-2xl font-black text-white">Creá tu perfil</h1>
-              <p className="text-xs text-neutral-400 mt-0.5">
-                Vinculado a: <strong className="text-amber-300">{emailActivo}</strong>
-              </p>
+              <h1 className="text-2xl font-black">
+                {esEdicionPosterior ? 'Editá tu perfil y estilo' : 'Creá tu perfil'}
+              </h1>
+              {emailActivo && (
+                <p className="text-xs opacity-75 mt-0.5">
+                  Cuenta: <strong>{emailActivo}</strong>
+                </p>
+              )}
             </div>
-            <button
-              type="button"
-              onClick={handleCerrarSesionTotal}
-              className="text-xs text-neutral-400 hover:text-white underline cursor-pointer"
-            >
-              Cambiar cuenta
-            </button>
+            {esEdicionPosterior && onCerrarPersonalizar ? (
+              <button
+                type="button"
+                onClick={onCerrarPersonalizar}
+                className="text-xs opacity-75 hover:opacity-100 underline cursor-pointer"
+              >
+                Cancelar
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleCerrarSesionTotal}
+                className="text-xs opacity-75 hover:opacity-100 underline cursor-pointer"
+              >
+                Cambiar cuenta
+              </button>
+            )}
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold uppercase tracking-wider text-neutral-300">
+            <label className="block text-xs font-bold uppercase tracking-wider opacity-85">
               Nombre o apodo de usuario
             </label>
             <input
@@ -647,12 +706,12 @@ export function PanelCuentaYSala({
               value={apodoPerfil}
               onChange={(e) => setApodoPerfil(e.target.value)}
               placeholder="Ej: Coki"
-              className="w-full rounded-xl bg-neutral-950 border border-neutral-800 px-3.5 py-2.5 text-sm text-white placeholder:text-neutral-500 focus:outline-none focus:border-amber-400"
+              className={`w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none ${inputClase}`}
             />
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold uppercase tracking-wider text-neutral-300">
+            <label className="block text-xs font-bold uppercase tracking-wider opacity-85">
               Nota o bio corta (opcional)
             </label>
             <input
@@ -660,12 +719,12 @@ export function PanelCuentaYSala({
               value={bioPerfil}
               onChange={(e) => setBioPerfil(e.target.value)}
               placeholder="Ej: Cazador de alfajores regionales"
-              className="w-full rounded-xl bg-neutral-950 border border-neutral-800 px-3.5 py-2.5 text-sm text-white placeholder:text-neutral-500 focus:outline-none focus:border-amber-400"
+              className={`w-full rounded-xl border px-3.5 py-2.5 text-sm focus:outline-none ${inputClase}`}
             />
           </div>
 
           <div className="space-y-1.5">
-            <span className="block text-xs font-bold uppercase tracking-wider text-neutral-300">
+            <span className="block text-xs font-bold uppercase tracking-wider opacity-85">
               Color de perfil e interfaz (5 colores)
             </span>
             <div className="flex flex-wrap gap-2">
@@ -677,7 +736,7 @@ export function PanelCuentaYSala({
                     type="button"
                     onClick={() => setAcentoPerfil(op.id)}
                     className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold border transition cursor-pointer ${
-                      sel ? op.btnActivo : 'bg-neutral-950 text-neutral-300 border-neutral-800'
+                      sel ? op.btnActivo : 'bg-neutral-950/60 text-neutral-300 border-neutral-800'
                     }`}
                   >
                     <span className={`h-3 w-3 rounded-full ${op.swatch}`} />
@@ -689,7 +748,7 @@ export function PanelCuentaYSala({
           </div>
 
           <div className="space-y-1.5">
-            <span className="block text-xs font-bold uppercase tracking-wider text-neutral-300">
+            <span className="block text-xs font-bold uppercase tracking-wider opacity-85">
               Modo de pantalla
             </span>
             <div className="grid grid-cols-2 gap-2.5">
@@ -699,7 +758,7 @@ export function PanelCuentaYSala({
                 className={`rounded-xl py-2 text-xs font-extrabold border transition cursor-pointer ${
                   modoPerfil === 'oscuro'
                     ? 'bg-amber-400 text-neutral-950 border-amber-300'
-                    : 'bg-neutral-950 text-neutral-300 border-neutral-800'
+                    : 'bg-neutral-950/60 text-neutral-300 border-neutral-800'
                 }`}
               >
                 🌙 Modo Oscuro
@@ -710,7 +769,7 @@ export function PanelCuentaYSala({
                 className={`rounded-xl py-2 text-xs font-extrabold border transition cursor-pointer ${
                   modoPerfil === 'claro'
                     ? 'bg-amber-400 text-neutral-950 border-amber-300'
-                    : 'bg-neutral-950 text-neutral-300 border-neutral-800'
+                    : 'bg-neutral-950/60 text-neutral-300 border-neutral-800'
                 }`}
               >
                 ☀️ Modo Claro
@@ -726,16 +785,16 @@ export function PanelCuentaYSala({
 
           <button
             type="submit"
-            className="w-full rounded-xl bg-amber-400 hover:bg-amber-300 text-neutral-950 font-extrabold text-sm py-3 transition cursor-pointer"
+            className={`w-full rounded-xl border font-extrabold text-sm py-3 transition cursor-pointer ${estilosAcento.btnActivo}`}
           >
-            Guardar perfil único e ir a Salas
+            {esEdicionPosterior ? 'Guardar cambios del perfil' : 'Guardar perfil único e ir a Salas'}
           </button>
         </form>
-      </main>
+      </div>
     );
   }
 
-  // PANEL DE SALAS ESTILO PERFIL / PERSONALIZACIÓN (sin contenido interno de la sala)
+  // PANEL DE SALAS LIMPIO Y AISLADO (sin mostrar contenido interno de la sala ni contraseñas en claro)
   return (
     <div className="max-w-3xl mx-auto space-y-5">
       <div className={`rounded-3xl border p-6 sm:p-7 space-y-6 shadow-2xl ${superficieCard}`}>
@@ -746,19 +805,12 @@ export function PanelCuentaYSala({
             </p>
             <h2 className="text-2xl font-black">Crear o unirse a una sala</h2>
             <p className="text-xs opacity-75 mt-0.5">
-              Usuario: <strong>{config.apodo}</strong> · Sala seleccionada:{' '}
-              <strong>{config.salaNombre}</strong>
+              Ingresá a una sala para ver su catálogo desbloqueado, álbum y registros.
             </p>
           </div>
-          {onVolverACuenta && (
-            <button
-              type="button"
-              onClick={handleCerrarSesionTotal}
-              className="text-xs opacity-75 hover:opacity-100 underline cursor-pointer"
-            >
-              Cambiar cuenta
-            </button>
-          )}
+          <span className={`rounded-xl border px-3 py-1.5 text-xs font-extrabold ${estilosAcento.btnActivo}`}>
+            Sala activa: {config.salaNombre}
+          </span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -919,26 +971,10 @@ export function PanelCuentaYSala({
                     Creador: <strong>{sala.creador}</strong> · Miembros:{' '}
                     <strong>{sala.miembros.length}</strong>
                   </p>
-                  <p className="text-[11px] font-mono opacity-80">
-                    Clave: <strong>{sala.password}</strong>
-                  </p>
                   <div className="flex items-center justify-between pt-1">
                     <span className="text-[11px] opacity-75">
-                      {esActiva ? 'Sala seleccionada' : 'Clic para elegir'}
+                      🔒 Protegida con contraseña · {esActiva ? 'Seleccionada' : 'Clic para elegir'}
                     </span>
-                    {onEntrarASala && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onChangeConfig({ ...config, salaNombre: sala.nombre });
-                          onEntrarASala(sala);
-                        }}
-                        className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold border cursor-pointer ${estilosAcento.btnActivo}`}
-                      >
-                        Entrar
-                      </button>
-                    )}
                   </div>
                 </div>
               );
